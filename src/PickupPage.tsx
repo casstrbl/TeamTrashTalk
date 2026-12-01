@@ -74,15 +74,17 @@ function Icon({ d, size = 18 }: { d: string; size?: number }) {
 }
 const CIRCLE_CHECK = 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 12l2 2l4 -4'
 const DOWNLOAD = 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2M7 11l5 5l5 -5M12 4l0 12'
+const ROUTE = 'M3 19a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4zM11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5'
 const SENSOR = 'M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14.8 9.2a4 4 0 0 1 0 5.6M17.6 6.4a8 8 0 0 1 0 11.2M9.2 14.8a4 4 0 0 1 0 -5.6M6.4 17.6a8 8 0 0 1 0 -11.2'
 
-export default function PickupPage({ bins, zones, zoneFilter, onZoneFilter, threshold, onShowOnMap }: {
+export default function PickupPage({ bins, zones, zoneFilter, onZoneFilter, threshold, onShowOnMap, onPlanRoute }: {
   bins: PickupBin[]
   zones: string[]
   zoneFilter: string // 'All' or a zone
   onZoneFilter: (zone: string) => void
   threshold: number
   onShowOnMap: (binId: string) => void
+  onPlanRoute: (zone: string) => void // 'All' or a zone
 }) {
   const [pickups, setPickups] = useState<DetectedPickup[]>([])
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -186,6 +188,19 @@ export default function PickupPage({ bins, zones, zoneFilter, onZoneFilter, thre
             <p className="text-sm text-olive-ink mt-1">No bins are at {threshold}% or more right now.</p>
           </div>
         ) : (
+          <>
+          {/* the smart way through this list: shortest walk, on a map */}
+          <button
+            onClick={() => onPlanRoute(zoneFilter)}
+            className="w-full text-left glass-dark text-ivory rounded-3xl flex items-center gap-4 px-5 py-4 hover:brightness-110 transition"
+          >
+            <span className="w-11 h-11 rounded-full bg-lime text-pine flex items-center justify-center shrink-0"><Icon d={ROUTE} size={22} /></span>
+            <span className="flex-1 min-w-0">
+              <span className="block text-[17px] font-bold">Plan a walking route</span>
+              <span className="block text-sm text-mist">The shortest walk past these {toEmpty.length} {toEmpty.length === 1 ? 'bin' : 'bins'}, on a map</span>
+            </span>
+            <Icon d="M5 12l14 0M13 18l6 -6M13 6l6 6" size={20} />
+          </button>
           <ol className="space-y-3">
             {toEmpty.map((b, i) => {
               const top = fullestOf(b)
@@ -210,6 +225,7 @@ export default function PickupPage({ bins, zones, zoneFilter, onZoneFilter, thre
               )
             })}
           </ol>
+          </>
         )}
         {offline > 0 && (
           <p className="text-xs text-pine-muted px-1">{offline} offline {offline === 1 ? 'bin isn’t' : 'bins aren’t'} listed, since {offline === 1 ? 'its' : 'their'} last reading may be old.</p>
