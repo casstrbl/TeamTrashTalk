@@ -16,6 +16,11 @@ import HistoryPage from './HistoryPage'
 import ToolsPage from './ToolsPage'
 
 import { simulateBrowserAction } from './browserSimulation'
+import RoutePage from './RoutePage'
+import { useLiveLocation } from './useLiveLocation'
+import type { LiveLocation, UserLocation } from './useLiveLocation'
+import { LocationModal, LocationPill, UserLocationLayer } from './LocationUI'
+import { fmtDistance, fmtMinutes, walkMeters, walkMinutes } from './geo'
 
 import { BaseMap, CAMPUS, CampusFog, MAP_LIMIT, mercatorY } from './campusMap'
 
@@ -336,12 +341,22 @@ function MapPinIcon({ size }: { size: number }) {
   )
 }
 
+// the "you, heading somewhere" arrow used for distances
+function NavArrow({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" className="shrink-0" aria-hidden="true">
+      <path d="M12 2l7 19l-7 -4l-7 4z" />
+    </svg>
+  )
+}
+
 // div instead of button so the map button can sit inside it
-function BinCard({ bin, onClick, onShowOnMap, highlighted = false }: {
+function BinCard({ bin, onClick, onShowOnMap, highlighted = false, distance }: {
   bin: Tribin
   onClick: () => void
   onShowOnMap?: () => void // no map button when omitted (the card inside the map popup)
   highlighted?: boolean
+  distance?: number // walking meters from the person, when their location is on
 }) {
   const top = maxFill(bin)
   return (
@@ -379,7 +394,15 @@ function BinCard({ bin, onClick, onShowOnMap, highlighted = false }: {
       </div>
 
       <div className="flex items-center justify-between pt-2.5 border-t border-pine/[0.08]">
-        <BatteryIcon level={bin.battery} />
+        <span className="flex items-center gap-2.5">
+          <BatteryIcon level={bin.battery} />
+          {distance !== undefined && (
+            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-teal" title={`About ${fmtMinutes(walkMinutes(distance))} walk`}>
+              <NavArrow size={10} />
+              {fmtDistance(distance)}
+            </span>
+          )}
+        </span>
         <div className="flex items-center gap-2">
           {/* before: pads the tap area without changing the look */}
           {onShowOnMap && (
@@ -528,9 +551,12 @@ interface BinMapProps {
   onSelect: (id: string) => void
   onClosePopup: () => void
   onOpenDetail: (bin: Tribin) => void
+  user: UserLocation | null
+  locate: number // bumps to fly to the person
+  onLocate: () => void
 }
 
-function BinMapLayers({ bins, fitKey, selectedId, focus, onSelect, onClosePopup, onOpenDetail }: BinMapProps) {
+function BinMapLayers({ bins, fitKey, selectedId, focus, onSelect, onClosePopup, onOpenDetail, user, locate }: BinMapProps) {
   const map = useMap()
   const [zoom, setZoom] = useState(() => map.getZoom())
   useMapEvents({
@@ -570,6 +596,14 @@ function BinMapLayers({ bins, fitKey, selectedId, focus, onSelect, onClosePopup,
     map.flyTo(map.unproject(map.project(binLatLng(bin), z).subtract([0, lift]), z), z, { duration: 0.6 })
   }, [focus, bins, map])
 
+  // "locate me": fly to the person, close enough to see the bins around them
+  const lastLocate = useRef(locate)
+  useEffect(() => {
+    if (locate === lastLocate.current || !user) return
+    lastLocate.current = locate
+    map.flyTo([user.lat, user.lng], Math.max(map.getZoom(), 18), { duration: 0.6 })
+  }, [locate, user, map])
+
   const labeled = zoom >= LABEL_ZOOM
   const groups = useMemo(
     () => groupPins(bins, selectedId, b => map.project(binLatLng(b), zoom), labeled ? 50 : PIN_TAP),
@@ -606,6 +640,8 @@ function BinMapLayers({ bins, fitKey, selectedId, focus, onSelect, onClosePopup,
           />
         )
       })}
+
+      <UserLocationLayer pos={user} />
 
       {/* the picked bin's card, pinned to its marker. we own closing (✕ / map tap)
           so leaflet's own close paths are off and can't get out of sync with state */}
@@ -681,13 +717,22 @@ function BinMap(props: BinMapProps) {
         <BinMapLayers {...props} />
       </MapContainer>
       <MapLegend hidden={bins.some(b => b.id === props.selectedId)} />
+      {/* under leaflet's zoom buttons */}
+      <button
+        onClick={props.onLocate}
+        aria-label={props.user ? 'Show my location' : 'Use my location'}
+        title={props.user ? 'Show my location' : 'Use my location'}
+        className={`absolute left-[10px] top-[84px] z-[1000] w-[34px] h-[34px] rounded-[10px] bg-white flex items-center justify-center border-2 border-black/20 bg-clip-padding hover:bg-ivory transition-colors ${props.user ? 'text-teal' : 'text-pine-muted'}`}
+      >
+        <NavArrow size={15} />
+      </button>
     </div>
   )
 }
 
 // pages and navigation
 
-type Page = 'summary' | 'details' | 'pickup' | 'history' | 'tools' | 'admin'
+type Page = 'summary' | 'details' | 'pickup' | 'route' | 'history' | 'tools' | 'admin'
 
 // tabler icons (MIT, tabler.io/icons), inlined like the app's other svgs
 const ICONS = {
@@ -701,6 +746,7 @@ const ICONS = {
   circleCheck: <><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M9 12l2 2l4 -4" /></>,
   arrowRight: <><path d="M5 12l14 0" /><path d="M13 18l6 -6" /><path d="M13 6l6 6" /></>,
   arrowLeft: <><path d="M5 12l14 0" /><path d="M5 12l6 6" /><path d="M5 12l6 -6" /></>,
+  route: <><path d="M3 19a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4z" /><path d="M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5" /></>,
   flask: <><path d="M9 3l6 0" /><path d="M10 9l4 0" /><path d="M10 3v6l-4 11a.7 .7 0 0 0 .5 1h11a.7 .7 0 0 0 .5 -1l-4 -11v-6" /></>,
 }
 
@@ -726,14 +772,16 @@ const NAV_ITEMS: { page: Page; label: string; icon: keyof typeof ICONS; editorsO
 // buttons are 48px, a little over apple's 44px minimum
 function NavRail({ page, role, onNavigate }: { page: Page; role: Role; onNavigate: (page: Page) => void }) {
   const items = NAV_ITEMS.filter(i => !i.editorsOnly || role === 'editor')
+  // the walking route lives under the pickup list
+  const current = page === 'route' ? 'pickup' : page
   const button = (i: (typeof NAV_ITEMS)[number]) => (
     <button
       key={i.page}
       onClick={() => onNavigate(i.page)}
       aria-label={i.label}
       title={i.label}
-      aria-current={page === i.page ? 'page' : undefined}
-      className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${page === i.page ? 'bg-ivory text-pine' : 'text-mist hover:text-ivory hover:bg-ivory/10'}`}
+      aria-current={current === i.page ? 'page' : undefined}
+      className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${current === i.page ? 'bg-ivory text-pine' : 'text-mist hover:text-ivory hover:bg-ivory/10'}`}
     >
       <Icon name={i.icon} size={22} />
     </button>
@@ -963,6 +1011,7 @@ function alertLine(a: Alert) {
 function SummaryPage({
   bins, needPickup, syncedLabel, hero, statusCounts, campusAvg, onlineCount, zones, topAlerts, alertCount,
   onShowOnMap, onOpenDetail, onStatus, onZone, onPickup, onOpenMap, onAlert, onViewAllAlerts,
+  location, nearby, onAskLocation, onSeeNearby, onPlanRoute,
 }: {
   bins: Tribin[] // the signed-in user's bins
   needPickup: number
@@ -982,6 +1031,11 @@ function SummaryPage({
   onOpenMap: () => void
   onAlert: (binId: string) => void
   onViewAllAlerts: () => void
+  location: LiveLocation
+  nearby: { bin: Tribin; meters: number }[] // closest bins, when location is on
+  onAskLocation: () => void
+  onSeeNearby: () => void
+  onPlanRoute: () => void
 }) {
   // tiles fade and rise into place as they scroll into view
   const gridRef = useRef<HTMLDivElement>(null)
@@ -1110,6 +1164,12 @@ function SummaryPage({
               </button>
             ))}
           </div>
+          {needPickup > 0 && (
+            <button onClick={onPlanRoute} className="mt-3 inline-flex items-center justify-center gap-1.5 bg-pine text-ivory text-sm font-bold px-4 min-h-11 rounded-full hover:bg-forest-light transition-colors">
+              <Icon name="route" size={16} />
+              Plan walking route
+            </button>
+          )}
         </div>
 
         <div className={`[grid-area:alerts] ${TILE} glass`}>
@@ -1137,6 +1197,49 @@ function SummaryPage({
           )}
         </div>
       </div>
+
+      {/* the bins closest to wherever this person is standing */}
+      <Reveal>
+      <div className={`${TILE} glass tint-teal`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs font-bold text-teal">Bins near you</p>
+          <span className="ml-auto"><LocationPill location={location} onAsk={onAskLocation} /></span>
+        </div>
+        {nearby.length === 0 ? (
+          <p className="text-sm text-pine-muted mt-2 max-w-md">
+            Turn on location to see the closest bins, how full they are and how far a walk they are.
+          </p>
+        ) : (
+          <>
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-2">
+              {nearby.map(({ bin, meters }) => (
+                <button
+                  key={bin.id}
+                  onClick={() => onShowOnMap(bin.id)}
+                  className="flex items-center gap-3 bg-white/70 hover:bg-white rounded-2xl px-3.5 py-3 text-left transition-colors"
+                >
+                  <span className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center font-mono text-[13px] font-bold" style={{ color: pinHex(bin), boxShadow: `inset 0 0 0 3px ${pinHex(bin)}` }}>
+                    {bin.sensorStatus === 'offline' ? '–' : `${maxFill(bin)}%`}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-[15px] font-bold text-pine">{bin.name}</span>
+                    <span className="block text-xs text-pine-muted truncate">{bin.location}</span>
+                  </span>
+                  <span className="text-right shrink-0">
+                    <span className="block text-sm font-bold text-teal">{fmtDistance(meters)}</span>
+                    <span className="block text-[11px] font-semibold text-pine-muted">{fmtMinutes(walkMinutes(meters))}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <button onClick={onSeeNearby} className="mt-3 inline-flex items-center gap-1.5 text-sm font-bold text-teal min-h-11 hover:underline">
+              See all bins by distance
+              <Icon name="arrowRight" size={16} />
+            </button>
+          </>
+        )}
+      </div>
+      </Reveal>
     </>
   )
 }
@@ -1312,7 +1415,7 @@ export default function App() {
   // cycle person 1 (editor), person 2 (viewer), person 3 (viewer, sample data) for demos
   const [sessionId, setSessionId] = useState<string | null>(loadSession)
   const [filterZone, setFilterZone] = useState<Zone | 'All'>('All')
-  const [sortBy, setSortBy] = useState<'fill' | 'zone' | 'status' | 'name'>('fill')
+  const [sortBy, setSortBy] = useState<'fill' | 'zone' | 'status' | 'name' | 'distance'>('fill')
   const [filterStatus, setFilterStatus] = useState<Status | 'All'>('All')
   // each person's own alert settings, by staff id
   const [alertSettingsByUser, setAlertSettingsByUser] = useState(() => loadStored<Record<string, Partial<AlertSettings>>>(STORE.alerts, {}))
@@ -1335,6 +1438,32 @@ export default function App() {
   const [page, setPage] = useState<Page>('summary')
   const [editingStaff, setEditingStaff] = useState<string | null>(null)
   const [staffList, setStaffList] = useState<StaffMember[]>(() => loadStoredList(STORE.staff, STAFF))
+
+  // live location for "near me" and walking routes. it only starts after the person says yes
+  // on the location sheet, then the browser asks too
+  const location = useLiveLocation()
+  const myPos = location.status === 'on' ? location.position : null
+  // why we're asking (shown on the sheet), null while the sheet is closed
+  const [locationAsk, setLocationAsk] = useState<string | null>(null)
+  // what to do once location comes on (fly the map to you, sort by distance)
+  const afterLocation = useRef<(() => void) | null>(null)
+  function askForLocation(reason: string, then?: () => void) {
+    if (myPos) {
+      then?.()
+      return
+    }
+    afterLocation.current = then ?? null
+    setLocationAsk(reason)
+  }
+  useEffect(() => {
+    if (!myPos || !afterLocation.current) return
+    const then = afterLocation.current
+    afterLocation.current = null
+    then()
+  }, [myPos])
+  // map "locate me" taps, so the same spot can be flown to twice
+  const [locateN, setLocateN] = useState(0)
+  const [routeZone, setRouteZone] = useState<string>('All')
 
   useEffect(() => { saveStored(STORE.staff, staffList) }, [staffList])
   useEffect(() => { saveStored(STORE.alerts, alertSettingsByUser) }, [alertSettingsByUser])
@@ -1578,12 +1707,25 @@ export default function App() {
     .sort((a, b) => alertRank(a) - alertRank(b) || (b.value ?? 0) - (a.value ?? 0))
     .slice(0, 3)
 
+  // walking meters from the person to each of their bins, while location is on
+  const distances = useMemo(() => {
+    const out = new Map<string, number>()
+    if (myPos) for (const b of myBins) out.set(b.id, walkMeters(myPos, b))
+    return out
+  }, [myBins, myPos?.lat, myPos?.lng])
+  const nearby = useMemo(
+    () => [...distances.entries()].sort((a, b) => a[1] - b[1]).slice(0, 3)
+      .map(([id, meters]) => ({ bin: myBins.find(b => b.id === id)!, meters })),
+    [distances, myBins],
+  )
+
   const filteredBins = useMemo(() => {
     let bins = [...myBins]
     if (filterZone !== 'All') bins = bins.filter(b => b.zone === filterZone)
     if (filterStatus !== 'All') bins = bins.filter(b => binStatus(b) === filterStatus)
     bins.sort((a, b) => {
       if (sortBy === 'fill') return maxFill(b) - maxFill(a)
+      if (sortBy === 'distance') return distances.size ? (distances.get(a.id) ?? 0) - (distances.get(b.id) ?? 0) : maxFill(b) - maxFill(a)
       if (sortBy === 'zone') return a.zone.localeCompare(b.zone)
       if (sortBy === 'name') return a.name.localeCompare(b.name)
       if (sortBy === 'status') {
@@ -1593,7 +1735,7 @@ export default function App() {
       return 0
     })
     return bins
-  }, [myBins, filterZone, filterStatus, sortBy])
+  }, [myBins, filterZone, filterStatus, sortBy, distances])
 
   const mapBin = myBins.find(b => b.id === mapBinId) ?? null
 
@@ -1648,6 +1790,7 @@ export default function App() {
   }
 
   function logOut() {
+    location.stop()
     setSessionId(null)
     setEditingStaff(null)
     scrollToTop()
@@ -1671,6 +1814,29 @@ export default function App() {
     setFilterStatus('All')
     setFilterZone('All')
     showOnMap(binId)
+  }
+
+  // the bins around you: details sorted nearest first, on the map, centered on you
+  function openNearby() {
+    openDetails({})
+    setSortBy('distance')
+    setViewMode('map')
+    setMapBinId(null)
+    setMapFocus(null)
+    // after the map has mounted, or it starts out already "located" and never flies
+    window.setTimeout(() => setLocateN(n => n + 1), 60)
+    requestScroll('bins')
+  }
+
+  function locateOnMap() {
+    askForLocation('see where you are among the bins', () => setLocateN(n => n + 1))
+  }
+
+  function planRoute(zone: Zone | 'All') {
+    // default to the person's own zone, which is what they'll be walking
+    const mine = currentUser.zones.find(z => visibleZones.includes(z))
+    setRouteZone(zone !== 'All' ? zone : mine ?? 'All')
+    setPage('route')
   }
 
   function openAlerts() {
@@ -1750,6 +1916,11 @@ export default function App() {
               onOpenMap={openMap}
               onAlert={showOnMapFromSummary}
               onViewAllAlerts={openAlerts}
+              location={location}
+              nearby={nearby}
+              onAskLocation={() => askForLocation('see the bins closest to you and how far they are')}
+              onSeeNearby={openNearby}
+              onPlanRoute={() => planRoute('All')}
             />
           )}
 
@@ -1762,6 +1933,20 @@ export default function App() {
               onZoneFilter={setPickupZone}
               threshold={alertThreshold}
               onShowOnMap={showOnMap}
+              onPlanRoute={planRoute}
+            />
+          )}
+          {page === 'route' && noZones && <NoZonesNotice />}
+          {page === 'route' && !noZones && (
+            <RoutePage
+              key={currentUserId}
+              bins={myBins}
+              zones={visibleZones}
+              initialZone={routeZone}
+              threshold={alertThreshold}
+              location={location}
+              onAskLocation={() => askForLocation('start your route from where you are and check bins off as you reach them')}
+              onBack={() => setPage('pickup')}
             />
           )}
           {page === 'history' && <HistoryPage key={currentUserId} bins={myBins} sampleData={sampleData} canExport={currentRole === 'editor'} />}
@@ -1787,6 +1972,7 @@ export default function App() {
                 <div ref={binsRef} className="flex-1 min-w-0 space-y-4 scroll-mt-4">
                   {/* filters */}
                   <div className="flex flex-wrap gap-2 items-center">
+                    <LocationPill location={location} onAsk={() => askForLocation('sort bins by how close they are and see yourself on the map', () => setSortBy('distance'))} />
                     <div className="flex items-center glass rounded-full p-1 text-[13px]" role="group" aria-label="View">
                       {(['cards', 'map'] as const).map(mode => (
                         <button key={mode} onClick={() => { setViewMode(mode); setMapFocus(null) }} aria-pressed={viewMode === mode}
@@ -1819,9 +2005,14 @@ export default function App() {
 
                     <div className="flex items-center gap-1.5 glass rounded-full px-4 min-h-11 text-[13px]">
                       <span className="text-pine-muted font-semibold mr-1">Sort:</span>
-                      <select value={sortBy} onChange={e => setSortBy(e.target.value as any)}
+                      <select value={sortBy} onChange={e => {
+                        const v = e.target.value as typeof sortBy
+                        if (v === 'distance' && !myPos) askForLocation('sort bins by how close they are to you', () => setSortBy('distance'))
+                        else setSortBy(v)
+                      }}
                         className="bg-transparent font-bold text-forest outline-none cursor-pointer pr-1">
                         <option value="fill">Fill % (high→low)</option>
+                        <option value="distance">Nearest to me</option>
                         <option value="status">Status</option>
                         <option value="zone">Zone</option>
                         <option value="name">Name</option>
@@ -1871,11 +2062,14 @@ export default function App() {
                       onSelect={setMapBinId}
                       onClosePopup={() => setMapBinId(null)}
                       onOpenDetail={setSelectedBin}
+                      user={myPos}
+                      locate={locateN}
+                      onLocate={locateOnMap}
                     />
                   ) : (
                     <Reveal className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                       {filteredBins.map(bin => (
-                        <BinCard key={bin.id} bin={bin} onClick={() => setSelectedBin(bin)} onShowOnMap={() => showOnMap(bin.id)} highlighted={bin.id === mapBinId} />
+                        <BinCard key={bin.id} bin={bin} onClick={() => setSelectedBin(bin)} onShowOnMap={() => showOnMap(bin.id)} highlighted={bin.id === mapBinId} distance={distances.get(bin.id)} />
                       ))}
                     </Reveal>
                   )}
@@ -2110,6 +2304,15 @@ export default function App() {
 
       {/* bin detail modal */}
       {selectedBin && <BinDetailModal bin={selectedBin} onClose={() => setSelectedBin(null)} />}
+
+      {/* asks before the browser does, and helps if location is blocked */}
+      {locationAsk && (
+        <LocationModal
+          location={location}
+          reason={locationAsk}
+          onClose={() => { setLocationAsk(null); if (location.status !== 'on') afterLocation.current = null }}
+        />
+      )}
 
       {/* footer */}
       <footer className="mt-10 pt-4 pb-28 desk:pb-6 px-6 desk:pl-[calc(88px+1.5rem)] text-center">
