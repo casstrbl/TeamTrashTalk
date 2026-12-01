@@ -28,3 +28,9 @@ jobs:
         run: pnpm exec tsc --noEmit
       - name: Production build (no deploy)
         run: pnpm build
+      - name: Keep the built site for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: dist
+          retention-days: 7
