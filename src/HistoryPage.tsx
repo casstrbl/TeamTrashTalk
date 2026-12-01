@@ -9,6 +9,7 @@ const WARN_AT = 50
 const CRITICAL_AT = 80
 const REFRESH_MS = 5000 // matches the dashboard refresh
 const MAX_DRAWN = 160 // most points drawn per line, longer ranges get averaged down
+const AUTO_MIN_POINTS = 12 // a range needs this many readings to be picked on its own
 
 type Stream = 'Landfill' | 'Recycling' | 'Compost'
 type Status = 'ok' | 'warn' | 'critical'
@@ -26,6 +27,7 @@ const RANGES = [
   { key: '10m', label: '10 min', ms: 10 * 60 * 1000 },
   { key: '1h', label: '1 hour', ms: 60 * 60 * 1000 },
   { key: '24h', label: '24 hours', ms: 24 * 60 * 60 * 1000 },
+  { key: '7d', label: '7 days', ms: 7 * 24 * 60 * 60 * 1000 },
   { key: 'all', label: 'All', ms: Infinity },
 ] as const
 type RangeKey = (typeof RANGES)[number]['key']
@@ -629,8 +631,11 @@ export default function HistoryPage({ bins, sampleData, canExport }: { bins: His
     return [...(online.length ? online : bins)].sort((a, b) => fullest(b) - fullest(a))[0]?.id ?? null
   })
   const [stream, setStream] = useState<Stream>('Landfill')
-  const [range, setRange] = useState<RangeKey>('10m')
+  // null until someone picks: then the shortest range with enough readings to draw a real line
+  // (live readings fill 10 min, a demo week needs 7 days)
+  const [pickedRange, setRange] = useState<RangeKey | null>(null)
   const [series, setSeries] = useState<Record<Stream, Point[]> | null>(null)
+  const [seriesId, setSeriesId] = useState<string | null>(null) // which bin `series` belongs to
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [hoverT, setHoverT] = useState<number | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -657,6 +662,7 @@ export default function HistoryPage({ bins, sampleData, canExport }: { bins: His
         const data: ApiReading[] = await res.json()
         if (active) {
           setSeries(toSeries(data))
+          setSeriesId(activeId ?? null)
           setStatus('ready')
         }
       } catch {
@@ -671,6 +677,21 @@ export default function HistoryPage({ bins, sampleData, canExport }: { bins: His
     const timer = window.setInterval(() => { void load() }, REFRESH_MS)
     return () => { active = false; window.clearInterval(timer) }
   }, [activeId, sampleData])
+
+  // picked once per bin when its readings first arrive, so the chart doesn't jump while live
+  // readings keep coming in
+  const [autoRange, setAutoRange] = useState<{ id: string; key: RangeKey } | null>(null)
+  useEffect(() => {
+    if (!series || !activeId || seriesId !== activeId || autoRange?.id === activeId) return
+    const newest = Math.max(...STREAMS.map(s => series[s][series[s].length - 1]?.t ?? -Infinity))
+    const week = RANGES.find(r => r.key === '7d')!.ms
+    const oldest = Math.min(...STREAMS.map(s => series[s].find(p => newest - p.t <= week)?.t ?? Infinity))
+    const enough = (ms: number) => STREAMS.some(s => series[s].filter(p => newest - p.t <= ms).length >= AUTO_MIN_POINTS)
+    // days of readings (like a demo week) open on the week; a few live minutes on a short range
+    const key: RangeKey = newest - oldest > 36 * 60 * 60 * 1000 ? '7d' : RANGES.find(r => enough(r.ms))?.key ?? 'all'
+    setAutoRange({ id: activeId, key })
+  }, [series, seriesId, activeId, autoRange])
+  const range: RangeKey = pickedRange ?? (autoRange && autoRange.id === activeId ? autoRange.key : '10m')
 
   // every compartment cut down to the picked range
   const windowed = useMemo(() => {

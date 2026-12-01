@@ -40,6 +40,40 @@ jobs:
             sleep 1
           done
           node scripts/location-route-smoke.mjs
+      - name: Browser check, alerts and alert settings
+        run: |
+          # the preview from the last step is usually still running
+          curl -fsS http://127.0.0.1:4173/TeamTrashTalk/ >/dev/null || (pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/vite2.log 2>&1 &)
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4173/TeamTrashTalk/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/alerts-smoke.mjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Browser check, demo week and history with the java server (like pnpm dev:all)
+        env:
+          DEMO_EDITOR_EMAIL: editor@example.com
+          DEMO_EDITOR_PASSWORD: test-password
+        run: |
+          cd backend
+          mkdir -p out
+          javac -nowarn -d out -cp "lib/*" $(find src/main -name '*.java')
+          FAKE_SENSOR_ENABLED=true SENSOR_INTERVAL_SECONDS=5 SIM_SPEED=60 \
+            java -cp "out:src/main/resources:lib/*" main.java.trashtalk.wastemonitoring.Application > /tmp/backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then break; fi
+            sleep 1
+          done
+          cd ..
+          pnpm exec vite preview --host 127.0.0.1 --port 4175 --strictPort > /tmp/vite3.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4175/TeamTrashTalk/ >/dev/null; then break; fi
+            sleep 1
+          done
+          HISTORY_URL=http://127.0.0.1:4175/TeamTrashTalk/ node scripts/history-smoke.mjs || { tail -30 /tmp/backend.log; exit 1; }
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4

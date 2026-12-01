@@ -1330,14 +1330,19 @@ function Stepper({ value, min, max, label, disabled, onChange }: {
 
 // settings: what sets off an alert, for the signed-in person only. the fill level is the same
 // "alert at" as on the details page
-function AlertSettingsCard({ settings, onChange }: { settings: AlertSettings; onChange: (next: AlertSettings) => void }) {
+function AlertSettingsCard({ settings, counts, onChange }: {
+  settings: AlertSettings
+  counts: { fill: number; offline: number; battery: number } // what each setting catches right now
+  onChange: (next: AlertSettings) => void
+}) {
   const set = (patch: Partial<AlertSettings>) => onChange({ ...settings, ...patch })
-  const rows: { title: string; text?: string; on: boolean; toggle: (on: boolean) => void; stepper?: ReactNode }[] = [
+  const rows: { title: string; text?: string; on: boolean; toggle: (on: boolean) => void; stepper?: ReactNode; count?: number }[] = [
     {
       title: 'Bin is getting full',
       text: 'Alert when any compartment reaches this level. Bins at this level also go on the pickup list.',
       on: settings.fillOn,
       toggle: on => set({ fillOn: on }),
+      count: counts.fill,
       stepper: <Stepper value={settings.fillAt} min={10} max={100} label="full alert level" disabled={!settings.fillOn} onChange={v => set({ fillAt: v })} />,
     },
     {
@@ -1345,12 +1350,14 @@ function AlertSettingsCard({ settings, onChange }: { settings: AlertSettings; on
       text: 'Alert when a bin’s sensor goes offline.',
       on: settings.offlineOn,
       toggle: on => set({ offlineOn: on }),
+      count: counts.offline,
     },
     {
       title: 'Low battery',
       text: 'Alert when a sensor’s battery drops to this level.',
       on: settings.batteryOn,
       toggle: on => set({ batteryOn: on }),
+      count: counts.battery,
       stepper: <Stepper value={settings.batteryAt} min={5} max={50} label="low battery level" disabled={!settings.batteryOn} onChange={v => set({ batteryAt: v })} />,
     },
     {
@@ -1376,6 +1383,13 @@ function AlertSettingsCard({ settings, onChange }: { settings: AlertSettings; on
             <div className="flex-1 min-w-[12rem]">
               <p className="text-[15px] font-bold text-pine">{r.title}</p>
               {r.text && <p className="text-[13px] font-medium text-pine-muted">{r.text}</p>}
+              {r.count !== undefined && (
+                <p aria-live="polite" className={`mt-1 inline-flex items-center gap-1.5 text-xs font-bold rounded-full px-2.5 py-0.5 ${r.on && r.count > 0 ? 'bg-rose/25 text-pine' : 'bg-pine/[0.06] text-pine-muted'}`}>
+                  {r.on
+                    ? r.count > 0 ? `${r.count} ${r.count === 1 ? 'alert' : 'alerts'} right now` : 'Nothing at this level right now'
+                    : `Off${r.count > 0 ? `, would show ${r.count} right now` : ''}`}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 ml-auto">
               {r.stepper}
@@ -1433,7 +1447,10 @@ export default function App() {
   const setAlertThreshold = (next: number | ((t: number) => number)) =>
     setAlertSettings(prev => ({ ...prev, fillAt: typeof next === 'function' ? next(prev.fillAt) : next }))
   const [pickupZone, setPickupZone] = useState<string>('All')
-  const [dismissedIds, setDismissedIds] = useState<string[]>([])
+  // dismissed alerts, with how bad each was when dismissed. an alert comes back if it gets worse
+  // (warning -> critical), and is forgotten once it clears (bin emptied, sensor back, setting
+  // turned off), so the next time it happens it shows up again
+  const [dismissed, setDismissed] = useState<Record<string, Alert['severity']>>({})
   const [selectedBin, setSelectedBin] = useState<Tribin | null>(null)
   const [page, setPage] = useState<Page>('summary')
   const [editingStaff, setEditingStaff] = useState<string | null>(null)
@@ -1676,7 +1693,30 @@ export default function App() {
     return out
   }, [alertSettings, alertThreshold, myBins])
 
-  const visibleAlerts = alerts.filter(a => !dismissedIds.includes(a.id))
+  const SEVERITY_RANK: Record<Alert['severity'], number> = { info: 0, warn: 1, critical: 2 }
+  const visibleAlerts = alerts.filter(a => !(a.id in dismissed) || SEVERITY_RANK[a.severity] > SEVERITY_RANK[dismissed[a.id]])
+  useEffect(() => {
+    const live = new Set(alerts.map(a => a.id))
+    setDismissed(prev => {
+      const gone = Object.keys(prev).filter(id => !live.has(id))
+      if (gone.length === 0) return prev
+      const next = { ...prev }
+      for (const id of gone) delete next[id]
+      return next
+    })
+  }, [alerts])
+
+  // what each alert setting is catching right now, whether it's on or off, so the settings
+  // page can show what a switch will do
+  const alertCounts = useMemo(() => {
+    const out = { fill: 0, offline: 0, battery: 0 }
+    for (const bin of myBins) {
+      if (bin.sensorStatus === 'offline') out.offline++
+      else out.fill += bin.compartments.filter(c => c.fill >= alertSettings.fillAt).length
+      if (bin.battery <= alertSettings.batteryAt) out.battery++
+    }
+    return out
+  }, [myBins, alertSettings.fillAt, alertSettings.batteryAt])
   const unreadCount = visibleAlerts.length
 
   // summary numbers. offline sensors report stale fills, so they're left out of fill-based ones
@@ -1778,7 +1818,7 @@ export default function App() {
   function logIn(staffId: string) {
     setSessionId(staffId)
     setPage('summary')
-    setDismissedIds([])
+    setDismissed({})
     scrollToTop()
   }
 
@@ -1845,11 +1885,16 @@ export default function App() {
   }
 
   function dismissAlert(id: string) {
-    setDismissedIds(prev => (prev.includes(id) ? prev : [...prev, id]))
+    const alert = alerts.find(a => a.id === id)
+    if (alert) setDismissed(prev => ({ ...prev, [id]: alert.severity }))
   }
 
   function clearAllAlerts() {
-    setDismissedIds(prev => [...new Set([...prev, ...visibleAlerts.map(a => a.id)])])
+    setDismissed(prev => {
+      const next = { ...prev }
+      for (const a of visibleAlerts) next[a.id] = a.severity
+      return next
+    })
   }
 
   function toggleZoneAssignment(staffId: string, zone: Zone) {
@@ -2284,7 +2329,7 @@ export default function App() {
                 </table>
               </div>
               </Reveal>
-              <AlertSettingsCard settings={alertSettings} onChange={setAlertSettings} />
+              <AlertSettingsCard settings={alertSettings} counts={alertCounts} onChange={setAlertSettings} />
             </div>
           )}
 
@@ -2295,7 +2340,7 @@ export default function App() {
                 <h1 className="text-3xl lg:text-4xl font-bold text-pine tracking-tight">Settings</h1>
                 <p className="text-sm md:text-[15px] font-medium text-pine-muted mt-1">Choose which alerts you get.</p>
               </div>
-              <AlertSettingsCard settings={alertSettings} onChange={setAlertSettings} />
+              <AlertSettingsCard settings={alertSettings} counts={alertCounts} onChange={setAlertSettings} />
             </div>
           )}
         </PageScope>
