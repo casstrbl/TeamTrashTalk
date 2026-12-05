@@ -11,10 +11,12 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import main.java.trashtalk.wastemonitoring.database.BinDataLoader;
 import main.java.trashtalk.wastemonitoring.model.Bin;
@@ -32,7 +34,7 @@ import main.java.trashtalk.wastemonitoring.service.SensorTimer;
 // POST /api/simulate/fill       {"triBinID": 12, "stream": "recycling", "percent": 85}
 // POST /api/simulate/empty      {"triBinID": 12}
 // POST /api/simulate/offline    {"triBinID": 12}
-// POST /api/simulate/demo-week  {"triBinID": 12}
+// POST /api/simulate/demo-week  {"triBinID": 12}  or  {"triBinIDs": [12, 13, 14]} for many in one go
 // POST /api/simulate/reset      {}
 // GET  /api/simulate/timer, POST /api/simulate/timer-start, POST /api/simulate/timer-stop  (live fake sensors)
 // fill and empty go through the same gateway path a real sensor uses, so history, alerts and pickups react for real
@@ -52,7 +54,7 @@ public class SimulateController implements HttpHandler {
     private final BinService binService = new BinService();
 
     // request body for every route (reset ignores it)
-    private record SimulateRequest(Integer triBinID, String stream, Double percent) {
+    private record SimulateRequest(Integer triBinID, String stream, Double percent, List<Integer> triBinIDs) {
     }
 
     public SimulateController(LoginService loginService) {
@@ -164,18 +166,36 @@ public class SimulateController implements HttpHandler {
         send(exchange, 200, result(triBin, "Sensor went offline (last contact " + OFFLINE_HOURS + " hours ago)"));
     }
 
-    // a week of hourly readings for each compartment, for the history graph and csv
+    // a week of hourly readings for each compartment, for the history graph and csv.
+    // one bin, or a list of bins in a single request (the "all bins" button), saved in one batch
     private void demoWeek(HttpExchange exchange, SimulateRequest request) throws IOException {
+        DemoDataGenerator generator = new DemoDataGenerator();
+        if (request.triBinIDs() != null && !request.triBinIDs().isEmpty()) {
+            Set<Integer> wanted = new HashSet<>(request.triBinIDs());
+            List<TriBin> picked = new ArrayList<>();
+            for (TriBin triBin : binRepository.findAllTriBins()) {
+                if (wanted.contains(triBin.getTriBinID())) {
+                    picked.add(triBin);
+                }
+            }
+            if (picked.isEmpty()) {
+                send(exchange, 404, Map.of("error", "None of those TriBins were found"));
+                return;
+            }
+            int saved = generator.generateWeek(picked);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("message", "Added a week of demo readings to " + picked.size() + " bins");
+            body.put("binsDone", picked.size());
+            body.put("readingsAdded", saved);
+            send(exchange, 200, body);
+            return;
+        }
+
         TriBin triBin = findTriBin(exchange, request.triBinID());
         if (triBin == null) {
             return;
         }
-
-        DemoDataGenerator generator = new DemoDataGenerator();
-        int saved = 0;
-        for (Bin bin : triBin.getBins()) {
-            saved += generator.generateWeekForBin(bin, bin.getBinID());
-        }
+        int saved = generator.generateWeek(triBin);
         Map<String, Object> body = result(triBin, "Added a week of demo readings");
         body.put("readingsAdded", saved);
         send(exchange, 200, body);
@@ -262,7 +282,7 @@ public class SimulateController implements HttpHandler {
     private SimulateRequest readBody(InputStream body) throws IOException {
         byte[] bytes = body.readAllBytes();
         if (bytes.length == 0) {
-            return new SimulateRequest(null, null, null);
+            return new SimulateRequest(null, null, null, null);
         }
         return objectMapper.readValue(bytes, SimulateRequest.class);
     }

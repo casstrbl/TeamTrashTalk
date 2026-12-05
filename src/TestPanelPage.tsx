@@ -27,6 +27,7 @@ interface SimResult {
   sensorStatus?: string
   readingsAdded?: number
   binsReset?: number
+  binsDone?: number
 }
 
 interface LogEntry {
@@ -351,12 +352,18 @@ export default function TestPanelPage({ bins, fillOn, fillAt, offlineOn, onChang
     }
     const list = targets()
     if (list.length === 0) return
+    // every bin goes in one request, saved in one batch on the server
     if (list.length > 1) {
-      return runAll('week', list, 'demo-week', b => ({ triBinID: triBinNumber(b.id) }), '{n} bins got a week of demo readings → see them on the History page')
+      return run('week', 'demo-week', { triBinIDs: list.map(b => triBinNumber(b.id)) }, res =>
+        res.readingsAdded
+          ? `${res.binsDone ?? list.length} bins got a week of demo readings (${res.readingsAdded.toLocaleString()}) → History page, 7 days`
+          : 'Every bin already has readings for each hour of the past week, nothing to add')
     }
     const one = list[0]
     run('week', 'demo-week', { triBinID: triBinNumber(one.id) }, res =>
-      `${one.name} got a week of demo readings${res.readingsAdded ? ` (${res.readingsAdded})` : ''} → see them on the History page`)
+      res.readingsAdded
+        ? `${one.name} got a week of demo readings (${res.readingsAdded}) → History page, 7 days`
+        : `${one.name} already has readings for each hour of the past week, nothing to add`)
   }
 
   function reset() {
